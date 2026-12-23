@@ -49,14 +49,15 @@ jobs:
           Expand-Archive -Force .temp/dependencies/sdk.zip .temp/dependencies/sdk
           Expand-Archive -Force .temp/dependencies/tools.zip .temp/dependencies/tools
 
-          # Ensure plugin_support/feature_hotkeys.hpp is available if not bundled in public SDK zip
+          # Ensure plugin_support headers are available if not bundled in public SDK zip
           $foundHotkeyHeader = Get-ChildItem -Recurse -Path .temp/dependencies/sdk -Filter "feature_hotkeys.hpp" -ErrorAction SilentlyContinue
           if (-not $foundHotkeyHeader) {
-            Write-Host "feature_hotkeys.hpp not found in SDK zip; fetching from CabbirdAP/Cabbird v$ver..."
-            $extraDir = ".temp/extra-include/cabbird/plugin_support"
+            Write-Host "plugin_support headers not found in SDK zip; fetching include/cabbird/plugin_support from CabbirdAP/Cabbird v$ver..."
+            git clone --depth 1 --branch "v$ver" --filter=blob:none --sparse https://github.com/CabbirdAP/Cabbird.git .temp/cabbird-src
+            git -C .temp/cabbird-src sparse-checkout set include/cabbird/plugin_support
+            $extraDir = ".temp/extra-include/cabbird"
             New-Item -ItemType Directory -Force -Path $extraDir | Out-Null
-            $hdrUrl = "https://raw.githubusercontent.com/CabbirdAP/Cabbird/v$ver/include/cabbird/plugin_support/feature_hotkeys.hpp"
-            Invoke-WebRequest -Uri $hdrUrl -OutFile "$extraDir/feature_hotkeys.hpp"
+            Copy-Item -Recurse -Force .temp/cabbird-src/include/cabbird/plugin_support "$extraDir/plugin_support"
           }
 
       - name: Configure and Build with CMake
