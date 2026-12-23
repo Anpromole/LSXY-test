@@ -1,0 +1,100 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CABBIRD_VERSION: "1.6.1"
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify version matches tag
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw -Encoding UTF8 manifest.json | ConvertFrom-Json
+          $version = [string]$manifest.version
+          Write-Host "Manifest version: $version"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $expected = "v$version"
+            if ($tag -ne $expected) {
+              throw "Tag '$tag' does not match manifest.json version '$expected'"
+            }
+          }
+          "PLUGIN_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Download Cabbird SDK and Tools
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = $env:CABBIRD_VERSION
+          New-Item -ItemType Directory -Force -Path .temp/dependencies | Out-Null
+          $sdkUrl = "https://github.com/CabbirdAP/Cabbird/releases/download/v$ver/Cabbird-$ver-sdk.zip"
+          $toolsUrl = "https://github.com/CabbirdAP/Cabbird/releases/download/v$ver/Cabbird-$ver-tools.zip"
+          Invoke-WebRequest -Uri $sdkUrl -OutFile .temp/dependencies/sdk.zip
+          Invoke-WebRequest -Uri $toolsUrl -OutFile .temp/dependencies/tools.zip
+          Expand-Archive -Force .temp/dependencies/sdk.zip .temp/dependencies/sdk
+          Expand-Archive -Force .temp/dependencies/tools.zip .temp/dependencies/tools
+
+          # Ensure plugin_support/feature_hotkeys.hpp is available if not bundled in public SDK zip
+          $foundHotkeyHeader = Get-ChildItem -Recurse -Path .temp/dependencies/sdk -Filter "feature_hotkeys.hpp" -ErrorAction SilentlyContinue
+          if (-not $foundHotkeyHeader) {
+            Write-Host "feature_hotkeys.hpp not found in SDK zip; fetching from CabbirdAP/Cabbird v$ver..."
+            $extraDir = ".temp/extra-include/cabbird/plugin_support"
+            New-Item -ItemType Directory -Force -Path $extraDir | Out-Null
+            $hdrUrl = "https://raw.githubusercontent.com/CabbirdAP/Cabbird/v$ver/include/cabbird/plugin_support/feature_hotkeys.hpp"
+            Invoke-WebRequest -Uri $hdrUrl -OutFile "$extraDir/feature_hotkeys.hpp"
+          }
+
+      - name: Configure and Build with CMake
+        shell: pwsh
+        run: |
+          $sdkConfig = Get-ChildItem -Recurse -Path .temp/dependencies/sdk -Filter "CabbirdSDKConfig.cmake" | Select-Object -First 1
+          if (-not $sdkConfig) {
+            throw "Could not find CabbirdSDKConfig.cmake in extracted SDK!"
+          }
+          $sdkDir = $sdkConfig.DirectoryName
+          $extraInc = (Resolve-Path ".temp/extra-include" -ErrorAction SilentlyContinue).Path
+          $cmakeArgs = @("--preset", "windows-vs2022", "-DCabbirdSDK_DIR=$sdkDir")
+          if ($extraInc) {
+            $cmakeArgs += "-DCABBIRD_EXTRA_INCLUDE_DIR=$extraInc"
+          }
+          cmake @cmakeArgs
+          cmake --build --preset windows-release --target AppearanceTools
+
+      - name: Validate and Package Plugin
+        shell: pwsh
+        run: |
+          $validator = Get-ChildItem -Recurse -Path .temp/dependencies/tools -Filter "cabbird-plugin.exe" | Select-Object -First 1
+          $validatorPath = if ($validator) { $validator.FullName } else { "" }
+          ./tools/package.ps1 -Repository "${{ github.repository }}" -ValidatorPath $validatorPath
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppearanceTools-${{ env.PLUGIN_VERSION }}
+          path: |
+            dist/AppearanceTools-*.zip
+            dist/pluginmaster.json
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/AppearanceTools-${{ env.PLUGIN_VERSION }}.zip
+            dist/pluginmaster.json
+          generate_release_notes: true
