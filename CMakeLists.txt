@@ -39,7 +39,12 @@ endif()
 target_include_directories(AppearanceTools PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(MSVC)
-    target_compile_options(AppearanceTools PRIVATE /utf-8 /EHsc /permissive-)
+    target_compile_options(AppearanceTools PRIVATE
+        /utf-8
+        /EHsc
+        $<$<COMPILE_LANGUAGE:CXX>:/Zc:threadSafeInit->
+        $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+    target_link_options(AppearanceTools PRIVATE /INCREMENTAL:NO)
 endif()
 
 set_target_properties(AppearanceTools PROPERTIES
